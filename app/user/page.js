@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   PlusCircle,
   Camera,
@@ -74,44 +74,103 @@ function Notice({ type = "info", children }) {
   );
 }
 
-function Pill({ children, tone = "blue" }) {
+function Pill({ children, tone = "blue", className = "" }) {
   const styles =
     tone === "purple"
       ? "bg-purple-100 text-purple-700"
       : "bg-blue-100 text-blue-700";
   return (
-    <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${styles}`}>
+    <span
+      className={`rounded-full px-2.5 py-1 text-xs font-medium ${styles} ${className}`}
+    >
       {children}
     </span>
   );
 }
 
+let leafletLoaderPromise = null;
+
+function ensureLeafletLoaded() {
+  if (typeof window === "undefined") return Promise.resolve(null);
+
+  if (window.L) return Promise.resolve(window.L);
+
+  if (!leafletLoaderPromise) {
+    leafletLoaderPromise = new Promise((resolve, reject) => {
+      const existingCss = document.querySelector(
+        'link[data-leaflet="civic-user"]',
+      );
+      if (!existingCss) {
+        const leafletCss = document.createElement("link");
+        leafletCss.rel = "stylesheet";
+        leafletCss.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+        leafletCss.setAttribute("data-leaflet", "civic-user");
+        document.head.appendChild(leafletCss);
+      }
+
+      const existingScript = document.querySelector(
+        'script[data-leaflet="civic-user"]',
+      );
+
+      if (existingScript) {
+        existingScript.addEventListener("load", () => resolve(window.L), {
+          once: true,
+        });
+        existingScript.addEventListener(
+          "error",
+          () => reject(new Error("Failed to load Leaflet script")),
+          { once: true },
+        );
+        return;
+      }
+
+      const leafletScript = document.createElement("script");
+      leafletScript.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+      leafletScript.async = true;
+      leafletScript.setAttribute("data-leaflet", "civic-user");
+      leafletScript.onload = () => resolve(window.L);
+      leafletScript.onerror = () =>
+        reject(new Error("Failed to load Leaflet script"));
+      document.body.appendChild(leafletScript);
+    });
+  }
+
+  return leafletLoaderPromise;
+}
+
 function StatCard({ title, value, icon }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="rounded-2xl bg-white/70 p-5 shadow-sm ring-1 ring-slate-200 backdrop-blur">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-slate-600">{title}</p>
+        <p className="text-sm font-medium text-slate-600">{title}</p>
         {icon}
       </div>
-      <p className="mt-2 text-2xl font-semibold text-slate-900">{value}</p>
+      <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900">{value}</p>
     </div>
   );
 }
 
 export default function UserDashboardPage() {
   const [complaints, setComplaints] = useState([]);
-  const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyIds, setBusyIds] = useState([]);
   const [sessionUser, setSessionUser] = useState(null);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
+
+  const [userLocation, setUserLocation] = useState(null);
+  const [locationError, setLocationError] = useState("");
+
+  const mapContainerRef = useRef(null);
+  const mapRef = useRef(null);
+  const complaintMarkersRef = useRef([]);
+  const userMarkerRef = useRef(null);
 
   const [newComplaint, setNewComplaint] = useState({
     reporterName: "",
     title: "",
     description: "",
     category: "Pothole",
-    ward: "Ward 12",
+    ward: "Ward 1",
     complaintImageFile: null,
     complaintImageCapturedAt: "",
     complaintImageCoordinates: null,
@@ -149,7 +208,6 @@ export default function UserDashboardPage() {
 
   const applyStore = (store) => {
     setComplaints(store.complaints ?? []);
-    setLogs(store.logs ?? []);
   };
 
   useEffect(() => {
@@ -193,18 +251,48 @@ export default function UserDashboardPage() {
     return { closed, active, awaitingUserConfirmation, atRisk };
   }, [complaints]);
 
+  const COMMUNITY_PLACE_NAMES = {
+    "Ward 1": "Delhi (South)",
+    "Ward 2": "Mumbai (Central)",
+    "Ward 3": "Hyderabad (West)",
+    "Ward 4": "Bengaluru (East)",
+    "Ward 5": "Chennai (North)",
+    "Ward 6": "Kolkata (Central)",
+    "Ward 7": "Pune (West)",
+    "Ward 8": "Ahmedabad (East)",
+    "Ward 9": "Jaipur (South)",
+    "Ward 10": "Lucknow (North)",
+    "Ward 11": "Chandigarh (Central)",
+    "Ward 12": "Bhubaneswar (South)",
+  };
+
   const communityLeaderboard = useMemo(() => {
     const map = complaints.reduce((acc, item) => {
-      const score = (acc[item.ward] ?? 0) + (item.communityWeight || 1);
-      acc[item.ward] = score;
+      const ward = item.ward || "Unknown";
+      const score = (acc[ward]?.score ?? 0) + (item.communityWeight || 1);
+      const complaints = (acc[ward]?.complaints ?? 0) + 1;
+      acc[ward] = { score, complaints };
       return acc;
     }, {});
 
     return Object.entries(map)
-      .map(([community, score]) => ({ community, score }))
+      .map(([ward, data]) => ({
+        ward,
+        name: COMMUNITY_PLACE_NAMES[ward] || ward,
+        ...data,
+      }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 5);
   }, [complaints]);
+
+  const WARD_OPTIONS = useMemo(
+    () =>
+      Object.entries(COMMUNITY_PLACE_NAMES).map(([ward, name]) => ({
+        value: ward,
+        label: name,
+      })),
+    [],
+  );
 
   const callAndApply = async (url, options = {}, fallbackMessage) => {
     const response = await fetch(url, options);
@@ -286,6 +374,119 @@ export default function UserDashboardPage() {
 
       readPosition(0);
     });
+
+  useEffect(() => {
+    let active = true;
+
+    const fetchLocation = async () => {
+      const result = await getCurrentPosition();
+      if (!active) return;
+
+      const location = result.coordinates || FALLBACK_COORDINATES;
+      setUserLocation(location);
+
+      setLocationError(
+        result.error
+          ? `${result.error} (using fallback location)`
+          : "",
+      );
+    };
+
+    fetchLocation();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const initMap = async () => {
+      const L = await ensureLeafletLoaded();
+      if (!active || !L || !mapContainerRef.current) return;
+
+      if (!mapRef.current) {
+        mapRef.current = L.map(mapContainerRef.current, {
+          center: [
+            FALLBACK_COORDINATES.latitude,
+            FALLBACK_COORDINATES.longitude,
+          ],
+          zoom: 13,
+          zoomControl: false,
+          attributionControl: false,
+        });
+
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 19,
+        }).addTo(mapRef.current);
+      }
+
+      const updateMarkers = () => {
+        if (!mapRef.current) return;
+
+        complaintMarkersRef.current.forEach((marker) => {
+          mapRef.current.removeLayer(marker);
+        });
+        complaintMarkersRef.current = [];
+
+        complaints
+          .map((item) => ({
+            lat: Number(item?.location?.lat),
+            lng: Number(item?.location?.lng),
+            title: item.title,
+            state: item.state,
+          }))
+          .filter((item) =>
+            Number.isFinite(item.lat) && Number.isFinite(item.lng),
+          )
+          .forEach((info) => {
+            const marker = L.circleMarker([info.lat, info.lng], {
+              radius: 6,
+              color: "#2563eb",
+              fillColor: "#93c5fd",
+              fillOpacity: 0.8,
+              weight: 2,
+            }).addTo(mapRef.current);
+            marker.bindPopup(
+              `<strong>${info.title || "Complaint"}</strong><br/>${
+                info.state || ""
+              }`,
+            );
+            complaintMarkersRef.current.push(marker);
+          });
+
+        if (userLocation) {
+          const userPos = [userLocation.latitude, userLocation.longitude];
+          if (!userMarkerRef.current) {
+            const popping = L.divIcon({
+              className: "civic-user-ping",
+              iconSize: [20, 20],
+            });
+            userMarkerRef.current = L.marker(userPos, { icon: popping }).addTo(
+              mapRef.current,
+            );
+          } else {
+            userMarkerRef.current.setLatLng(userPos);
+          }
+
+          mapRef.current.setView(userPos, 13, { animate: true });
+        }
+      };
+
+      updateMarkers();
+    };
+
+    initMap();
+
+    return () => {
+      active = false;
+      if (mapRef.current) {
+        mapRef.current.remove();
+        mapRef.current = null;
+      }
+    };
+  }, [complaints, userLocation]);
 
   const createComplaint = async () => {
     if (
@@ -435,25 +636,38 @@ export default function UserDashboardPage() {
   };
 
   return (
-    <main className="min-h-screen bg-slate-50">
+    <main className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-sky-50">
       <section className="mx-auto w-full max-w-7xl space-y-5 p-4 md:p-8">
-        <div className="flex items-start justify-between gap-3">
-          <SpotlightBanner
-            title="Citizen Dashboard"
-            subtitle="Submit complaints, track progress, and review completed work."
-          />
-          <div className="flex flex-col items-end gap-2">
-            <Pill>{sessionUser?.displayName || "Citizen User"}</Pill>
-            <Button variant="outline" size="sm" onClick={logout}>
+        <header className="rounded-3xl bg-white/80 p-6 shadow-lg backdrop-blur">
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h1 className="text-2xl font-semibold text-slate-900">Civic Action Dashboard</h1>
+              <p className="mt-1 max-w-xl text-sm text-slate-600">
+                Track issues across your community, submit new reports, and
+                see how your area ranks in the neighborhood leaderboard.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Pill className="bg-slate-100 text-slate-700">Citizen view</Pill>
+              <Pill tone="purple" className="bg-violet-100 text-violet-700">
+                Community insights
+              </Pill>
+            </div>
+          </div>
+        </header>
+        <div className="flex flex-col gap-4 rounded-2xl bg-white/70 p-6 shadow-sm backdrop-blur md:flex-row md:items-center md:justify-between">
+          <div>
+            <p className="text-sm font-medium text-slate-600">Welcome back,</p>
+            <h2 className="text-2xl font-semibold text-slate-900">
+              {sessionUser?.displayName || "Citizen User"}
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={logout}>
               Logout
             </Button>
+            <ReactBitsChip />
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <ReactBitsChip />
-          <Pill>User workflow</Pill>
-          <Pill tone="purple">Complaint tracking</Pill>
         </div>
 
         {feedback.text ? (
@@ -479,9 +693,9 @@ export default function UserDashboardPage() {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-12">
-          <div className="lg:col-span-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <h3 className="mb-3 text-base font-semibold text-slate-900">
-              Submit Complaint
+          <div className="lg:col-span-4 rounded-2xl bg-white/70 p-6 shadow-sm ring-1 ring-slate-200 backdrop-blur">
+            <h3 className="mb-3 text-lg font-semibold text-slate-900">
+              New Complaint
             </h3>
             <div className="space-y-2">
               <input
@@ -534,9 +748,8 @@ export default function UserDashboardPage() {
                   </option>
                 ))}
               </select>
-              <input
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-black"
-                placeholder="Ward"
+              <select
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-black"
                 value={newComplaint.ward}
                 onChange={(event) =>
                   setNewComplaint((current) => ({
@@ -544,7 +757,13 @@ export default function UserDashboardPage() {
                     ward: event.target.value,
                   }))
                 }
-              />
+              >
+                {WARD_OPTIONS.map((option) => (
+                  <option value={option.value} key={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
 
               <Button
                 variant="outline"
@@ -576,9 +795,9 @@ export default function UserDashboardPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <h3 className="mb-3 text-base font-semibold text-slate-900">
-              Complaints by User (Tracking)
+          <div className="lg:col-span-8 rounded-2xl bg-white/70 p-6 shadow-sm ring-1 ring-slate-200 backdrop-blur">
+            <h3 className="mb-3 text-lg font-semibold text-slate-900">
+              Your Complaints
             </h3>
             {loading ? (
               <p className="text-sm text-slate-500">Loading complaints...</p>
@@ -734,7 +953,50 @@ export default function UserDashboardPage() {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="lg:col-span-2 rounded-2xl bg-white/70 p-6 shadow-sm ring-1 ring-slate-200 backdrop-blur">
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start justify-between">
+                <h3 className="text-base font-semibold text-slate-900">
+                  Nearby complaints (map)
+                </h3>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-slate-500">
+                    {locationError
+                      ? locationError
+                      : userLocation
+                      ? "Your location is being shown on the map."
+                      : "Detecting your location..."}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      const result = await getCurrentPosition();
+                      const location = result.coordinates || FALLBACK_COORDINATES;
+                      setUserLocation(location);
+                      setLocationError(
+                        result.error
+                          ? `${result.error} (using fallback location)`
+                          : "",
+                      );
+                    }}
+                  >
+                    Ping my location
+                  </Button>
+                </div>
+              </div>
+
+              <div className="h-72 w-full overflow-hidden rounded-md border border-slate-200">
+                <div
+                  ref={mapContainerRef}
+                  className="h-full w-full"
+                  data-testid="user-map"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-white/70 p-6 shadow-sm ring-1 ring-slate-200 backdrop-blur">
             <h3 className="mb-3 text-base font-semibold text-slate-900">
               Community Leaderboard
             </h3>
@@ -742,15 +1004,21 @@ export default function UserDashboardPage() {
               <ul className="space-y-2">
                 {communityLeaderboard.map((item, index) => (
                   <li
-                    key={item.community}
-                    className="flex items-center justify-between rounded-md border border-slate-100 px-3 py-2"
+                    key={item.ward}
+                    className="flex flex-col gap-1 rounded-md border border-slate-100 px-3 py-2"
                   >
-                    <span className="flex items-center gap-2 text-sm text-slate-700">
-                      <Trophy size={14} /> {index + 1}. {item.community}
-                    </span>
-                    <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-700">
-                      Score {item.score}
-                    </span>
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                        <Trophy size={14} /> {index + 1}. {item.name}
+                      </span>
+                      <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-700">
+                        Score {item.score}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span>Ward: {item.ward}</span>
+                      <span>{item.complaints} complaints</span>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -759,25 +1027,7 @@ export default function UserDashboardPage() {
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <h3 className="mb-3 text-base font-semibold text-slate-900">
-              Workflow Alerts
-            </h3>
-            {logs.length ? (
-              <ul className="space-y-2">
-                {logs.slice(0, 8).map((entry, index) => (
-                  <li
-                    key={`${entry}-${index}`}
-                    className="rounded-md border border-slate-100 px-3 py-2 text-sm text-slate-700"
-                  >
-                    {entry}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-slate-500">No alerts yet.</p>
-            )}
-          </div>
+
         </div>
         <CameraModal
           isOpen={showCamera}
@@ -800,6 +1050,33 @@ export default function UserDashboardPage() {
             setImageModal({ isOpen: false, title: "", src: "" })
           }
         />
+
+        <style jsx global>{`
+          .civic-user-ping {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: rgba(59, 130, 246, 0.9);
+            border: 2px solid white;
+            box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.5);
+            animation: civicPing 1.5s infinite;
+          }
+
+          @keyframes civicPing {
+            0% {
+              transform: scale(0.8);
+              box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.6);
+            }
+            70% {
+              transform: scale(1.1);
+              box-shadow: 0 0 0 12px rgba(59, 130, 246, 0);
+            }
+            100% {
+              transform: scale(0.8);
+              box-shadow: 0 0 0 0 rgba(59, 130, 246, 0);
+            }
+          }
+        `}</style>
       </section>
     </main>
   );

@@ -14,8 +14,9 @@ import {
 import { Button } from "@/components/ui/button";
 
 export default function LoginPage() {
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+  const [role, setRole] = useState("user");
+  const [username, setUsername] = useState("user");
+  const [password, setPassword] = useState("user123");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
 
@@ -116,25 +117,64 @@ export default function LoginPage() {
               </Typography>
             </Box>
 
-            <TextField
-              label="Username"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              fullWidth
-              sx={{
-                "& .MuiOutlinedInput-root": {
-                  borderRadius: 2.5,
-                  bgcolor: "#FAFBFC",
-                  transition: "all 0.2s ease",
-                  "&:hover": {
-                    bgcolor: "#F7F9FB",
+            <Stack direction="row" spacing={2} alignItems="center">
+              <TextField
+                label="Role"
+                value={role}
+                onChange={(event) => {
+                  const nextRole = event.target.value;
+                  setRole(nextRole);
+
+                  // Auto-fill default demo credentials for the selected role
+                  if (nextRole === "admin") {
+                    setUsername("admin");
+                    setPassword("admin123");
+                  } else {
+                    setUsername("user");
+                    setPassword("user123");
+                  }
+                }}
+                select
+                SelectProps={{ native: true }}
+                sx={{
+                  width: 130,
+                  "& .MuiOutlinedInput-root": {
+                    borderRadius: 2.5,
+                    bgcolor: "#FAFBFC",
+                    transition: "all 0.2s ease",
+                    "&:hover": {
+                      bgcolor: "#F7F9FB",
+                    },
+                    "&.Mui-focused": {
+                      bgcolor: "background.paper",
+                    },
                   },
-                  "&.Mui-focused": {
-                    bgcolor: "background.paper",
+                }}
+              >
+                <option value="user">Citizen</option>
+                <option value="admin">Admin</option>
+              </TextField>
+
+              <TextField
+                label="Username"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                fullWidth
+                sx={{
+                  "& .MuiOutlinedInput-root": {
+                    borderRadius: 2.5,
+                    bgcolor: "#FAFBFC",
+                    transition: "all 0.2s ease",
+                    "&:hover": {
+                      bgcolor: "#F7F9FB",
+                    },
+                    "&.Mui-focused": {
+                      bgcolor: "background.paper",
+                    },
                   },
-                },
-              }}
-            />
+                }}
+              />
+            </Stack>
 
             <TextField
               type="password"
@@ -159,6 +199,10 @@ export default function LoginPage() {
                 },
               }}
             />
+
+            <Alert severity="info" sx={{ fontSize: 12 }}>
+              Quick tip: Select a role to auto-fill the demo credentials.
+            </Alert>
 
             {feedback.text ? (
               <Alert severity={feedback.type === "error" ? "error" : "success"}>
